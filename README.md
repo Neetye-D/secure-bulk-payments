@@ -47,6 +47,12 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   Routine checker, a maker and the admin (who holds the VM identity and the AES data key) were all
   refused by the cryptography; checker02 and the auditor could open High-value releases.
 
+* **Phase 6b** (on the VM, same plaintext history in HDFS, 2 cores each): Hadoop Streaming (two chained
+  jobs) and the identical PySpark job both scored precision and recall 1.0 on all 7 issue types; MapReduce
+  took 31.2 s (26.2 + 5.0) and Spark 51.7 s. For this single-pass job MapReduce was faster; Spark is used
+  for the main pipeline for in-memory decryption from ADLS, encryption and far less code. With HDFS
+  "simple" authentication a local user claiming to be the owner read files protected by `chmod 700`.
+
 * **Robustness**: on a held-out history (different seed and error rates, rules unchanged) all 7 issue
   types again scored 1.0; `src/adversarial_tests.py` plants 11 attacks the generator never makes
   (tampered/swapped ciphertexts, shuffled and cross-maker replays, MLS downgrade, format variants) and
