@@ -27,7 +27,7 @@ Commands (installed as the 'bulkpay' command, see Phase 8 set-up)
   bulkpay whoami
   bulkpay submit FILE.csv                 maker
   bulkpay list                            everyone, filtered by role and clearance
-  bulkpay approve BATCH_ID                checker
+  bulkpay approve BATCH_ID [--override R] checker (refused if validation found issues, unless overridden)
   bulkpay reject  BATCH_ID --reason TEXT  checker
   bulkpay audit [--verify] [--last N]     auditor / admin
   bulkpay report [--release ID]           auditor: read a differentially private report (Phase 7)
@@ -276,6 +276,10 @@ def cmd_decide(db, key, s, a):
         return deny(db, key, s, action, a.batch_id, "maker-checker: you submitted this batch")
     if doc["status"] != "Submitted":
         return deny(db, key, s, action, a.batch_id, f"batch is already {doc['status']}")
+    if action == "approve" and not doc.get("validation", {}).get("valid", True) and not a.override:
+        issues = {k: n for k, n in doc["validation"]["errors"].items() if n}
+        return deny(db, key, s, action, a.batch_id,
+                    f"batch has validation issues {issues}; fix and resubmit, or approve with --override REASON")
     if action == "approve":
         ok, msg = verify_stored_batch(doc)
         print(("  integrity: " if ok else "  INTEGRITY FAILURE: ") + msg)
@@ -289,7 +293,8 @@ def cmd_decide(db, key, s, a):
          "$push": {"history": {"action": new_status, "by": s.user, "at": now, "reason": a.reason or ""}}})
     if res.modified_count != 1:
         return deny(db, key, s, action, a.batch_id, "batch changed concurrently; nothing updated")
-    e = audit(db, key, s, action, a.batch_id, "ALLOW", a.reason or "")
+    note = a.reason or (f"OVERRIDE of validation issues: {a.override}" if a.override else "")
+    e = audit(db, key, s, action, a.batch_id, "ALLOW", note)
     print(f"ALLOW: {s} -> {action} {a.batch_id}: status now {new_status} (audit seq {e['seq']})")
     if action == "approve":
         ok, msg = seal_release(db, doc)
@@ -436,6 +441,7 @@ def main(argv=None):
     sp = sub.add_parser("submit"); sp.add_argument("file")
     for c in ("approve", "reject"):
         x = sub.add_parser(c); x.add_argument("batch_id"); x.add_argument("--reason", default="")
+        x.add_argument("--override", default="", help="approve despite validation issues (reason is audited)")
     au = sub.add_parser("audit"); au.add_argument("--verify", action="store_true")
     au.add_argument("--last", type=int, default=15)
     rp = sub.add_parser("report"); rp.add_argument("--release", default="")

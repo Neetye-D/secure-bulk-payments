@@ -27,7 +27,7 @@ file (`labels.csv`) so that detection quality can be measured. No real personal 
 | 4 | `src/paycrypto.py` | AES-256-GCM field encryption (sort code, account) with per-field associated data; RSA-3072-PSS signatures per maker; data key from Key Vault |
 | 5 | `src/batchstore.py` | validation, keyed HMAC-SHA256 batch fingerprint, replay blocked by a unique index, MongoDB schema validation, signed upload to Blob Storage |
 | 6 | `src/spark_pipeline.py` | Spark reads the encrypted history from ADLS with the managed identity, decrypts only in memory, validates, finds duplicate lines and replayed batches (HMAC fingerprint + arrival order), re-checks the MLS label, runs Spark SQL analytics, writes minimised Parquet and scores itself against `labels.csv`; Spark I/O encryption, authentication and network crypto enabled |
-| 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, HMAC hash-chained audit log (`audit --verify`) |
+| 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, approval refused while validation issues remain (unless an audited `--override`), HMAC hash-chained audit log (`audit --verify`) |
 | 7 | `src/dp_report.py`, `bulkpay report` | differentially private statistics: payee-month contribution bounding (k = 8 lines, £10,000 clip), Laplace mechanism with OS secure randomness, suppression of noisy counts < 10, fixed cell domain, ε evaluation (0.1 / 0.5 / 1.0), differencing-attack demo, privacy-budget ledger; only the Auditor can read a release, verified against its SHA-256 |
 | 9b | `src/abe_vault.py`, `bulkpay open` / `export` | ciphertext-policy attribute-based encryption (FAME, Charm library, BN254 curve): on approval a release copy is sealed under a policy built from the batch's classification, e.g. `((CHECKER or AUDITOR) and HIGHVALUE) and E202612`; users hold personal attribute keys; epoch attribute for revocation |
 
@@ -41,8 +41,10 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   insider edit of the audit log detected.
 * **Phase 7** (on the VM): month × payment-type release at ε = 1.0 with 0.04 % median count error,
   48 cells, none suppressed; differencing attack reduced from exact recovery to 2.2 % within ±10 %; 110.8 s.
-* **Phase 9b**: implemented and tested offline (11/11 self-test checks: access, denial, tampering,
-  relabelling, collusion, revocation); deployment on the VM is in progress.
+* **Phase 9b** (on the VM): self-test 11/11 (access, denial, tampering, relabelling, collusion,
+  revocation); sealing 31–104 ms and opening ≈133 ms for policies of 2–16 attributes. In the demo a
+  Routine checker, a maker and the admin (who holds the VM identity and the AES data key) were all
+  refused by the cryptography; checker02 and the auditor could open High-value releases.
 
 Problems met, imperfect results and limitations are recorded in the project report.
 

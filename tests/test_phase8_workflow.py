@@ -27,6 +27,15 @@ def test_phase8_workflow():
         f.write("B999,1,x\n")
     assert e.run("checker02", "approve", R1) == 3              # integrity failure detected
     assert e.run("checker01", "reject", R1, "--reason", "stored file failed integrity check") == 0
+    bad = b["Routine"][2]                                       # one line with a wrong currency
+    lines = open(bad).read().splitlines()
+    lines[1] = lines[1].replace(",GBP,", ",EUR,")
+    open(bad, "w").write("\n".join(lines) + "\n")
+    B = e.batch_id(bad)
+    assert e.run("maker06", "submit", bad) == 0                 # accepted, but flagged
+    assert e.run("checker01", "approve", B) == 3               # refused: validation issues
+    assert e.run("checker01", "approve", B, "--override", "currency confirmed with client") == 0
+    assert "OVERRIDE" in e.db.audit_log.find_one({"batch_id": B, "result": "ALLOW", "action": "approve"})["reason"]
     assert e.run("maker06", "audit") == 3                      # makers cannot read the audit log
     assert e.run("auditor01", "audit", "--verify") == 0
     seq = e.db.audit_log.find_one({"result": "DENY"})["seq"]
