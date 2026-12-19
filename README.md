@@ -46,6 +46,11 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   Routine checker, a maker and the admin (who holds the VM identity and the AES data key) were all
   refused by the cryptography; checker02 and the auditor could open High-value releases.
 
+* **Robustness**: on a held-out history (different seed and error rates, rules unchanged) all 7 issue
+  types again scored 1.0; `src/adversarial_tests.py` plants 11 attacks the generator never makes
+  (tampered/swapped ciphertexts, shuffled and cross-maker replays, MLS downgrade, format variants) and
+  confirms two predicted misses: a near-replay with one amount changed by 1p and a replay after 31 days.
+
 Problems met, imperfect results and limitations are recorded in the project report.
 
 ## Repository layout
