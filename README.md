@@ -27,6 +27,7 @@ file (`labels.csv`) so that detection quality can be measured. No real personal 
 | 4 | `src/paycrypto.py` | AES-256-GCM field encryption (sort code, account) with per-field associated data; RSA-3072-PSS signatures per maker; data key from Key Vault |
 | 5 | `src/batchstore.py` | validation, keyed HMAC-SHA256 batch fingerprint, replay blocked by a unique index, MongoDB schema validation, signed upload to Blob Storage |
 | 6 | `src/spark_pipeline.py` | Spark reads the encrypted history from ADLS with the managed identity, decrypts only in memory, validates, finds duplicate lines and replayed batches (HMAC fingerprint + arrival order), re-checks the MLS label, runs Spark SQL analytics, writes minimised Parquet and scores itself against `labels.csv`; Spark I/O encryption, authentication and network crypto enabled |
+| 6b | `src/mapreduce/`, `deploy/hadoop/` | the same detection job (validation, duplicate lines, replays) as two chained Hadoop Streaming jobs on single-node HDFS (Hadoop 3.5.0), an identical PySpark job for a fair timing comparison, and one scorer for both; shows HDFS "simple" authentication letting any local user claim another identity |
 | 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, approval refused while validation issues remain (unless an audited `--override`), HMAC hash-chained audit log (`audit --verify`) |
 | 7 | `src/dp_report.py`, `bulkpay report` | differentially private statistics: payee-month contribution bounding (k = 8 lines, £10,000 clip), Laplace mechanism with OS secure randomness, suppression of noisy counts < 10, fixed cell domain, ε evaluation (0.1 / 0.5 / 1.0), differencing-attack demo, privacy-budget ledger; only the Auditor can read a release, verified against its SHA-256 |
 | 9b | `src/abe_vault.py`, `bulkpay open` / `export` | ciphertext-policy attribute-based encryption (FAME, Charm library, BN254 curve): on approval a release copy is sealed under a policy built from the batch's classification, e.g. `((CHECKER or AUDITOR) and HIGHVALUE) and E202612`; users hold personal attribute keys; epoch attribute for revocation |
@@ -73,6 +74,18 @@ python src/spark_pipeline.py                 # Phase 6: reads abfss://raw/histor
 python src/dp_report.py                      # Phase 7: evaluation + one DP release at epsilon 1.0
 ```
 
+Phase 6b (Hadoop MapReduce vs Spark on the same plaintext copy in HDFS; see `src/mapreduce/*.py` docstrings):
+
+```bash
+hadoop jar $HADOOP_HOME/share/hadoop/tools/lib/hadoop-streaming-3.5.0.jar -files mr1_mapper.py,mr1_reducer.py \
+  -mapper "python3 mr1_mapper.py" -reducer "python3 mr1_reducer.py" -input /bulkpay/input -output /bulkpay/out1
+hadoop jar $HADOOP_HOME/share/hadoop/tools/lib/hadoop-streaming-3.5.0.jar -files mr2_mapper.py,mr2_reducer.py \
+  -mapper "python3 mr2_mapper.py" -reducer "python3 mr2_reducer.py" -input /bulkpay/out1 -output /bulkpay/out2
+python src/mapreduce/spark_same_job.py --input hdfs://localhost:9000/bulkpay/input \
+  --out1 hdfs://localhost:9000/bulkpay/spark_out1 --out2 hdfs://localhost:9000/bulkpay/spark_out2
+python src/mapreduce/score_mr.py --job1 out1 --job2 out2 --labels data/history/labels.csv
+```
+
 The workflow is installed for all users in `/opt/bulkpay` (owned by root, group `bp-app`) and used as
 `sudo -u <user> -H bulkpay <command>`; see the docstring at the top of `src/workflow.py`.
 
@@ -96,6 +109,7 @@ pip install -r requirements-dev.txt
 python -m pytest tests          # or run any tests/test_*.py file directly
 ```
 
+`test_mapreduce.py` checks the Hadoop Streaming scripts with a `mapper | sort | reducer` pipe (no Hadoop needed);
 `test_phase6_spark.py` needs Java 17; `test_phase9b_abe.py` needs Charm and PBC. No Azure resources are used.
 
 ## Use of generative AI

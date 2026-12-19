@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<configuration>
+  <!-- one machine = one DataNode, so keep one copy of each block (default 3 would never be met) -->
+  <property><name>dfs.replication</name><value>1</value></property>
+  <property><name>dfs.namenode.name.dir</name><value>file:///home/azureuser/hadoop-data/namenode</value></property>
+  <property><name>dfs.datanode.data.dir</name><value>file:///home/azureuser/hadoop-data/datanode</value></property>
+  <!-- every web UI and data port bound to 127.0.0.1 (defaults are 0.0.0.0 = all interfaces) -->
+  <property><name>dfs.namenode.http-address</name><value>127.0.0.1:9870</value></property>
+  <property><name>dfs.namenode.secondary.http-address</name><value>127.0.0.1:9868</value></property>
+  <property><name>dfs.datanode.address</name><value>127.0.0.1:9866</value></property>
+  <property><name>dfs.datanode.http.address</name><value>127.0.0.1:9864</value></property>
+  <property><name>dfs.datanode.ipc.address</name><value>127.0.0.1:9867</value></property>
+</configuration>

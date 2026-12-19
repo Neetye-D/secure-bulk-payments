@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!-- Single-node (pseudo-distributed) HDFS for the MapReduce comparison (Phase 6b). -->
+<configuration>
+  <!-- the NameNode listens on the loopback address only: no other machine can reach HDFS -->
+  <property><name>fs.defaultFS</name><value>hdfs://localhost:9000</value></property>
+  <!-- keep Hadoop's working files out of /tmp, which Ubuntu empties on every reboot -->
+  <property><name>hadoop.tmp.dir</name><value>/home/azureuser/hadoop-data/tmp</value></property>
+</configuration>
