@@ -18,3 +18,8 @@ pymongo==4.19.0
 requests==2.34.2
 typing_extensions==4.16.0
 urllib3==2.8.0
+pyspark==3.5.7
+py4j==0.10.9.7
+pyparsing==3.3.4
+# charm-crypto-framework compiles against the PBC and GMP C libraries; see README "Phase 9b set-up"
+charm-crypto-framework==0.62

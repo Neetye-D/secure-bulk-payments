@@ -1,0 +1,20 @@
+{
+  "_comment": "Bulk-payments access policy. Owned by root in /opt/bulkpay: readable by the app, not editable by its users.",
+  "group_roles": {"bp-maker": "maker", "bp-checker": "checker", "bp-auditor": "auditor", "bp-admin": "admin"},
+  "roles": {
+    "maker":   ["submit", "list_own"],
+    "checker": ["list_all", "approve", "reject"],
+    "auditor": ["list_all", "audit_view", "dp_report_view"],
+    "admin":   ["admin", "audit_view"]
+  },
+  "levels": {"Routine": 0, "High-value": 1},
+  "clearance_groups": {"bp-clear-high": "High-value"},
+  "default_clearance": "Routine",
+  "abe": {
+    "_comment": "Phase 9b CP-ABE: attributes come from the same groups as RBAC/MLS. Change 'epoch' and re-issue keys to revoke.",
+    "epoch": "E202612",
+    "role_attributes": {"maker": "MAKER", "checker": "CHECKER", "auditor": "AUDITOR"},
+    "clearance_attributes": {"Routine": "ROUTINE", "High-value": "HIGHVALUE"},
+    "batch_policies": {"Routine": "CHECKER or AUDITOR", "High-value": "(CHECKER or AUDITOR) and HIGHVALUE"}
+  }
+}

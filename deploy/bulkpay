@@ -1,0 +1,5 @@
+#!/bin/sh
+# bulkpay - launcher for the maker-checker workflow (installed in /usr/local/bin)
+# Each user's own RSA signing key lives in their home folder, readable only by them.
+export KEY_DIR="$HOME/.bulkpay/keys"
+exec /opt/bulkpay/.venv/bin/python /opt/bulkpay/src/workflow.py "$@"

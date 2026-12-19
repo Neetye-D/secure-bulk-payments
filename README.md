@@ -1,1 +1,97 @@
 # Secure bulk-payment processing on Microsoft Azure (CST4067)
+
+A bureau receives bulk-payment files (salaries, supplier payments, expenses, refunds) from client
+organisations, checks them, gets them approved under a maker-checker rule and releases them for
+payment. This repository holds the application code for a secure, cloud-hosted version of that
+service, built on Microsoft Azure with MongoDB and Apache Spark.
+
+All data is **synthetic**: it is made by `src/generate_payments.py`, which also writes a ground-truth
+file (`labels.csv`) so that detection quality can be measured. No real personal or banking data is used.
+
+## Architecture
+
+| Component | Azure / software | Role |
+|---|---|---|
+| Compute | Ubuntu 24.04 VM (B2als_v2) with a **system-assigned managed identity** | runs every component; no passwords or keys stored in code |
+| Storage | ADLS Gen2 account, private containers `raw` and `processed` | encrypted batch files and history (`raw`), minimised results, DP reports and sealed releases (`processed`) |
+| Keys | Azure Key Vault (RBAC) | AES-256 data key, MongoDB application password |
+| Database | MongoDB 8.2 on localhost, app user with `readWrite` only | batch records, hash-chained audit log, DP release ledger |
+| Big data | PySpark 3.5.7 on OpenJDK 17, `hadoop-azure` (ABFS over HTTPS) | history-wide validation, duplicate and replay detection, analytics, DP aggregation |
+| Network | NSG allows SSH from the owner's ISP range only; Spark UI bound to 127.0.0.1 (SSH tunnel) | no public application ports |
+
+## Security controls by phase
+
+| Phase | File(s) | What it adds |
+|---|---|---|
+| 3 | `src/generate_payments.py` | synthetic generator (UK sort codes/accounts, 25 makers, 7 injected issue types, replays) with ground truth |
+| 4 | `src/paycrypto.py` | AES-256-GCM field encryption (sort code, account) with per-field associated data; RSA-3072-PSS signatures per maker; data key from Key Vault |
+| 5 | `src/batchstore.py` | validation, keyed HMAC-SHA256 batch fingerprint, replay blocked by a unique index, MongoDB schema validation, signed upload to Blob Storage |
+| 6 | `src/spark_pipeline.py` | Spark reads the encrypted history from ADLS with the managed identity, decrypts only in memory, validates, finds duplicate lines and replayed batches (HMAC fingerprint + arrival order), re-checks the MLS label, runs Spark SQL analytics, writes minimised Parquet and scores itself against `labels.csv`; Spark I/O encryption, authentication and network crypto enabled |
+| 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, HMAC hash-chained audit log (`audit --verify`) |
+| 7 | `src/dp_report.py`, `bulkpay report` | differentially private statistics: payee-month contribution bounding (k = 8 lines, £10,000 clip), Laplace mechanism with OS secure randomness, suppression of noisy counts < 10, fixed cell domain, ε evaluation (0.1 / 0.5 / 1.0), differencing-attack demo, privacy-budget ledger; only the Auditor can read a release, verified against its SHA-256 |
+| 9b | `src/abe_vault.py`, `bulkpay open` / `export` | ciphertext-policy attribute-based encryption (FAME, Charm library, BN254 curve): on approval a release copy is sealed under a policy built from the batch's classification, e.g. `((CHECKER or AUDITOR) and HIGHVALUE) and E202612`; users hold personal attribute keys; epoch attribute for revocation |
+
+Phase 7 was built after Phase 8 so that DP reports could be released through the Auditor role.
+
+## Results (full history: 2,000,976 lines, 20,000 batches)
+
+* **Phase 6** (Spark, run on the VM from ADLS): all 7 issue types detected with precision and recall 1.0
+  (36 replayed batches, 9,117 error lines), 113.6 s end to end.
+* **Phase 8**: RBAC, maker-checker, MLS and admin separation-of-duties denials; replay rejected;
+  insider edit of the audit log detected.
+* **Phase 7** (on the VM): month × payment-type release at ε = 1.0 with 0.04 % median count error,
+  48 cells, none suppressed; differencing attack reduced from exact recovery to 2.2 % within ±10 %; 110.8 s.
+* **Phase 9b**: implemented and tested offline (11/11 self-test checks: access, denial, tampering,
+  relabelling, collusion, revocation); deployment on the VM is in progress.
+
+Problems met, imperfect results and limitations are recorded in the project report.
+
+## Repository layout
+
+```
+src/        application code (one module per phase, see table above)
+deploy/     policy.json (roles, clearances, ABE policies) and the bulkpay launcher
+tests/      offline tests: MongoDB -> mongomock, Blob Storage -> local folder, test key
+```
+
+`data/`, `keys/`, `logs/`, `.venv/`, `*.pem` and `*.key` are deliberately git-ignored.
+
+## Running it
+
+On the VM, inside the project folder with the virtual environment active:
+
+```bash
+python src/generate_payments.py --batches 20000 --lines-per-batch 100 --out data/history
+python src/spark_pipeline.py                 # Phase 6: reads abfss://raw/history, writes processed/
+python src/dp_report.py                      # Phase 7: evaluation + one DP release at epsilon 1.0
+```
+
+The workflow is installed for all users in `/opt/bulkpay` (owned by root, group `bp-app`) and used as
+`sudo -u <user> -H bulkpay <command>`; see the docstring at the top of `src/workflow.py`.
+
+### Phase 9b set-up (Charm)
+
+Ubuntu 24.04 has no PBC package, so the pairing library is built from its author's repository at a pinned commit:
+
+```bash
+sudo apt-get install -y build-essential flex bison libgmp-dev libssl-dev python3-dev autoconf automake libtool autoconf-archive
+git clone https://github.com/blynn/pbc && cd pbc && git checkout ec88de0779616282620e00b18608610342888269
+./setup && ./configure && make && sudo make install && sudo ldconfig
+pip install charm-crypto-framework==0.62
+sudo python src/abe_vault.py setup              # attribute authority: master key in /root (600)
+sudo python src/abe_vault.py keygen <user>      # attributes taken from the user's Linux groups
+```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests          # or run any tests/test_*.py file directly
+```
+
+`test_phase6_spark.py` needs Java 17; `test_phase9b_abe.py` needs Charm and PBC. No Azure resources are used.
+
+## Use of generative AI
+
+Generative AI was used as an assistant within the module's permitted (AMBER) scope; the design
+decisions, deployment on Azure and all test runs are the author's own, as declared in the report.

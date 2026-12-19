@@ -1,0 +1,4 @@
+# offline tests only (MongoDB replaced by mongomock)
+-r requirements.txt
+mongomock==4.3.0
+pytest==9.2.0
