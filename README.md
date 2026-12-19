@@ -122,3 +122,17 @@ python -m pytest tests          # or run any tests/test_*.py file directly
 
 Generative AI was used as an assistant within the module's permitted (AMBER) scope; the design
 decisions, deployment on Azure and all test runs are the author's own, as declared in the report.
+
+## Authorship
+
+I designed this project for CST4067 and carried out every step myself on my
+Azure subscription: creating the resources, running every command on the VM, testing each
+phase and capturing the evidence (Figures B1–B97). I chose the scenario, the security
+requirements, the phase plan and the trade-offs described in the report (for example,
+Spark over HDFS for the main pipeline and CP-ABE only on released files).
+
+Most of the code was written with the help of Claude (Anthropic) under my direction. I asked for
+each component, had every line explained to me, ran it, and checked the results against
+the ground truth and the module labs. Problems found during testing (such as the replay
+ordering bug and the validation gap) were analysed and fixed in the same way. GenAI use is
+declared in the report, in line with the module's AMBER category.
