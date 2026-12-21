@@ -73,8 +73,13 @@ def msi_ids():
     return body["client_id"], claims["tid"]
 
 
-def build_spark(cloud, event_dir):
-    b = (SparkSession.builder.master("local[2]").appName("bulkpay-history")
+def build_spark(cloud, event_dir, master=None):
+    # No hard-coded master: spark-submit --master (or --master here) picks the cluster;
+    # plain `python spark_pipeline.py` falls back to local[*] (2 cores on the course VM).
+    b = SparkSession.builder.appName("bulkpay-history")
+    if master:
+        b = b.master(master)
+    b = (b
          .config("spark.driver.memory", "1500m")
          .config("spark.sql.shuffle.partitions", "8")            # small VM: few, larger tasks
          .config("spark.ui.host", "127.0.0.1")                  # UI only via SSH tunnel
@@ -280,6 +285,8 @@ def main():
     p.add_argument("--replay-window-days", type=float, default=30)
     p.add_argument("--logs", default="logs")
     p.add_argument("--pause", action="store_true", help="wait for Enter before stopping (Spark UI)")
+    p.add_argument("--master", default=None,
+                   help="Spark master URL, e.g. spark://host:7077 (default: spark-submit's, else local[*])")
     a = p.parse_args()
 
     import paycrypto                                   # Phase 4 module: key from Key Vault
@@ -288,7 +295,7 @@ def main():
     cloud = a.input.startswith("abfss://") or a.output.startswith("abfss://")
     t = {}
     t0 = time.perf_counter()
-    spark = build_spark(cloud, event_dir)
+    spark = build_spark(cloud, event_dir, a.master)
     spark.sparkContext.setLogLevel("WARN")
     key = paycrypto.load_data_key()
     t["startup_s"] = time.perf_counter() - t0

@@ -29,10 +29,12 @@ def main():
     p.add_argument("--out1", required=True)
     p.add_argument("--out2", required=True)
     p.add_argument("--window-days", type=float, default=30)
+    p.add_argument("--master", default="local[2]",
+                   help="Spark master; local[2] matches the 2 map slots given to Hadoop")
     a = p.parse_args()
 
     # same resources as spark_pipeline.py and as the 2 map slots given to Hadoop
-    spark = (SparkSession.builder.appName("same-job-as-mapreduce").master("local[2]")
+    spark = (SparkSession.builder.appName("same-job-as-mapreduce").master(a.master)
              .config("spark.driver.memory", "1500m")
              .config("spark.sql.shuffle.partitions", "8")
              .config("spark.ui.host", "127.0.0.1")
