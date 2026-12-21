@@ -157,7 +157,7 @@ decisions, deployment on Azure and all test runs are the author's own, as declar
 
 I designed this project for CST4067 and carried out every step myself on my
 Azure subscription: creating the resources, running every command on the VM, testing each
-phase and capturing the evidence (report Appendix B, Figures B1–B53). I chose the scenario, the security
+phase and capturing the evidence (report Appendix B, Figures B1–B54). I chose the scenario, the security
 requirements, the phase plan and the trade-offs described in the report (for example,
 Spark over HDFS for the main pipeline and CP-ABE only on released files).
 
