@@ -58,7 +58,8 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   (tampered/swapped ciphertexts, shuffled and cross-maker replays, MLS downgrade, format variants) and
   confirms two predicted misses: a near-replay with one amount changed by 1p and a replay after 31 days.
 
-Problems met, imperfect results and limitations are recorded in the project report.
+Problems met, imperfect results and their fixes were logged as they happened; the full log is
+Appendix C of the project report, and limitations are discussed in its Section 6.2.
 
 ## Repository layout
 
@@ -79,6 +80,12 @@ python src/generate_payments.py --batches 20000 --lines-per-batch 100 --out data
 python src/spark_pipeline.py                 # Phase 6: reads abfss://raw/history, writes processed/
 python src/dp_report.py                      # Phase 7: evaluation + one DP release at epsilon 1.0
 ```
+
+The Spark master is not hard-coded. Run directly with `python`, Spark uses `local[*]` (both cores of the
+VM); on a cluster, pass it at launch, e.g. `spark-submit --master spark://<host>:7077 src/spark_pipeline.py`
+or `python src/spark_pipeline.py --master spark://<host>:7077`. The pipeline writes its results as
+partitioned Parquet and never collects line-level data to the driver. It has only been measured on the
+single course VM.
 
 Phase 6b (Hadoop MapReduce vs Spark on the same plaintext copy in HDFS; see `src/mapreduce/*.py` docstrings):
 
@@ -118,6 +125,29 @@ python -m pytest tests          # or run any tests/test_*.py file directly
 `test_mapreduce.py` checks the Hadoop Streaming scripts with a `mapper | sort | reducer` pipe (no Hadoop needed);
 `test_phase6_spark.py` needs Java 17; `test_phase9b_abe.py` needs Charm and PBC. No Azure resources are used.
 
+## Where each part comes from
+
+| Component | Starting point | Designed, decided or changed by me |
+|---|---|---|
+| VM, storage, Key Vault, identity (Phases 1-2) | Week 7 and Week 10 labs | ISP-range NSG, hardening file that overrides Azure's cloud-init SSH setting, grant-use-revoke for the Key Vault write role, scoped roles |
+| `generate_payments.py` | own design; code drafted with Claude | scenario, 7 issue types, ground-truth file, MLS classification rule, held-out seed |
+| `paycrypto.py` | Weeks 1-3 crypto labs; `cryptography` library | per-field AES-GCM with batch/line/field as associated data, RSA-PSS per maker, key only in Key Vault |
+| `batchstore.py` | Week 5 MongoDB lab | HMAC fingerprint that ignores line order and batch id, unique index against replays, schema validator, readWrite-only app user, MongoDB 8.2 instead of 8.0 |
+| `spark_pipeline.py` | Week 12 Spark lab | ADLS access through the managed identity, decryption only in memory, Spark encryption settings, self-scoring; replay-ordering bug and label gap found and fixed |
+| `mapreduce/` | Week 11 Hadoop/MapReduce labs | two chained streaming jobs, fair 2-core comparison, Hadoop 3.5.0 for Java 17, no password-less SSH, WebHDFS identity-spoof test |
+| `workflow.py` | Week 9 RBAC/MLS starter code | removes its three stated limitations (OS identity, root-owned policy, hash-chained audit log); maker-checker also in the database filter; validation gate after my demo found a gap |
+| `dp_report.py` | Week 9 privacy lecture; Dwork and Roth (2014) | unit of privacy, bounds k and C, suppression on the noisy count, fixed cell domain, budget ledger, differencing-attack demo |
+| `abe_vault.py` | Charm library (FAME scheme) | hybrid AES-GCM design, policies from classification, epoch revocation, workflow integration, PBC built from a pinned commit |
+| `adversarial_tests.py`, `tests/` | own design | 11 attacks the generator never makes, with predicted outcomes written before the run |
+
+Claude (Anthropic) drafted most of the code under my direction; see "Authorship" below and Appendix A of the report.
+
+### Commit history
+
+Phases 3-5 were committed one by one in November. Phases 6 to 9 were developed and run on the VM
+between 13 and 19 December, with each step recorded in dated screenshots and in the development log (report Appendix C),
+and were pushed together on 19 December (commit `c599d14`). Every later change is a separate commit.
+
 ## Use of generative AI
 
 Generative AI was used as an assistant within the module's permitted (AMBER) scope; the design
@@ -127,7 +157,7 @@ decisions, deployment on Azure and all test runs are the author's own, as declar
 
 I designed this project for CST4067 and carried out every step myself on my
 Azure subscription: creating the resources, running every command on the VM, testing each
-phase and capturing the evidence (Figures B1–B97). I chose the scenario, the security
+phase and capturing the evidence (report Appendix B, Figures B1–B53). I chose the scenario, the security
 requirements, the phase plan and the trade-offs described in the report (for example,
 Spark over HDFS for the main pipeline and CP-ABE only on released files).
 
