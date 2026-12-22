@@ -53,6 +53,12 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   for the main pipeline for in-memory decryption from ADLS, encryption and far less code. With HDFS
   "simple" authentication a local user claiming to be the owner read files protected by `chmod 700`.
 
+* **Two-node Spark cluster** (two Azure VMs, Spark standalone, 4 cores): the unchanged pipeline scored
+  precision and recall 1.0 on all 7 issue types in 102.9 s (114.3 s on one VM); executors on both VMs
+  shared the work (506 / 469 tasks). Spark's shared-secret authentication, AES network encryption and
+  encrypted shuffle files were on, and a driver with the wrong secret was refused by the master. The
+  worker VM has its own managed identity with storage access only (no Key Vault role).
+
 * **Robustness**: on a held-out history (different seed and error rates, rules unchanged) all 7 issue
   types again scored 1.0; `src/adversarial_tests.py` plants 11 attacks the generator never makes
   (tampered/swapped ciphertexts, shuffled and cross-maker replays, MLS downgrade, format variants) and
@@ -84,8 +90,10 @@ python src/dp_report.py                      # Phase 7: evaluation + one DP rele
 The Spark master is not hard-coded. Run directly with `python`, Spark uses `local[*]` (both cores of the
 VM); on a cluster, pass it at launch, e.g. `spark-submit --master spark://<host>:7077 src/spark_pipeline.py`
 or `python src/spark_pipeline.py --master spark://<host>:7077`. The pipeline writes its results as
-partitioned Parquet and never collects line-level data to the driver. It has only been measured on the
-single course VM.
+partitioned Parquet and never collects line-level data to the driver. On a `spark://` master each executor
+uses its own VM's managed identity for ADLS, so every worker needs one with Storage Blob Data Contributor.
+Cluster security (shared secret, network and I/O encryption, fixed ports) is set in `spark-defaults.conf`,
+not in the code, so the secret is never committed.
 
 Phase 6b (Hadoop MapReduce vs Spark on the same plaintext copy in HDFS; see `src/mapreduce/*.py` docstrings):
 
@@ -157,7 +165,7 @@ decisions, deployment on Azure and all test runs are the author's own, as declar
 
 I designed this project for CST4067 and carried out every step myself on my
 Azure subscription: creating the resources, running every command on the VM, testing each
-phase and capturing the evidence (report Appendix B, Figures B1–B54). I chose the scenario, the security
+phase and capturing the evidence (report Appendix B, Figures B1–B63). I chose the scenario, the security
 requirements, the phase plan and the trade-offs described in the report (for example,
 Spark over HDFS for the main pipeline and CP-ABE only on released files).
 
