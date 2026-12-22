@@ -95,8 +95,12 @@ def build_spark(cloud, event_dir, master=None):
              .config(f"{h}.auth.type.{DFS_HOST}", "OAuth")
              .config(f"{h}.oauth.provider.type.{DFS_HOST}",
                      "org.apache.hadoop.fs.azurebfs.oauth2.MsiTokenProvider")
-             .config(f"{h}.oauth2.msi.tenant.{DFS_HOST}", tenant)
-             .config(f"{h}.oauth2.client.id.{DFS_HOST}", client_id))
+             .config(f"{h}.oauth2.msi.tenant.{DFS_HOST}", tenant))
+        if not (master or "").startswith("spark://"):
+            # single machine: pin the VM's own identity. On a standalone cluster this is left
+            # out, so every executor asks its own node's metadata service and uses that
+            # node's managed identity (each worker VM has its own, with storage access only).
+            b = b.config(f"{h}.oauth2.client.id.{DFS_HOST}", client_id)
     return b.getOrCreate()
 
 
@@ -249,8 +253,12 @@ def score(spark, issues, labels_path):
     a DUPLICATE_LINE is a copy of another line (so it keeps e.g. that line's bad sort code), and
     a REPLAYED_BATCH is a copy of an earlier batch (so it keeps all of that batch's line issues).
     The generator only labels the copy itself, so these inherited labels are added here."""
-    lab = spark.read.option("header", True).csv(labels_path) \
-               .withColumn("line_no", F.col("line_no").cast("int"))
+    # read on the driver: the ground truth stays on the main VM and is never copied to workers
+    import csv
+    with open(labels_path, newline="") as f:
+        rows = [(r["batch_id"], int(r["line_no"]), r["issue"], r.get("detail") or "")
+                for r in csv.DictReader(f)]
+    lab = spark.createDataFrame(rows, "batch_id string, line_no int, issue string, detail string")
     dups = lab.where("issue = 'DUPLICATE_LINE'") \
               .select("batch_id", "line_no",
                       F.regexp_extract("detail", r"copy of line (\d+)", 1).cast("int").alias("src_line"))
