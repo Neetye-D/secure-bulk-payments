@@ -96,11 +96,12 @@ def build_spark(cloud, event_dir, master=None):
              .config(f"{h}.oauth.provider.type.{DFS_HOST}",
                      "org.apache.hadoop.fs.azurebfs.oauth2.MsiTokenProvider")
              .config(f"{h}.oauth2.msi.tenant.{DFS_HOST}", tenant))
-        if not (master or "").startswith("spark://"):
-            # single machine: pin the VM's own identity. On a standalone cluster this is left
-            # out, so every executor asks its own node's metadata service and uses that
-            # node's managed identity (each worker VM has its own, with storage access only).
-            b = b.config(f"{h}.oauth2.client.id.{DFS_HOST}", client_id)
+        # Single machine: pin the VM's own identity. On a standalone cluster the client id is
+        # set to "" instead: hadoop-azure insists the key exists, but sends no client_id to the
+        # metadata service when it is empty, so every executor gets a token for its OWN node's
+        # managed identity (each worker VM has its own, with storage access only).
+        cluster = (master or "").startswith("spark://")
+        b = b.config(f"{h}.oauth2.client.id.{DFS_HOST}", "" if cluster else client_id)
     return b.getOrCreate()
 
 
