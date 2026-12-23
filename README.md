@@ -28,7 +28,7 @@ file (`labels.csv`) so that detection quality can be measured. No real personal 
 | 5 | `src/batchstore.py` | validation, keyed HMAC-SHA256 batch fingerprint, replay blocked by a unique index, MongoDB schema validation, signed upload to Blob Storage |
 | 6 | `src/spark_pipeline.py` | Spark reads the encrypted history from ADLS with the managed identity, decrypts only in memory, validates, finds duplicate lines and replayed batches (HMAC fingerprint + arrival order), re-checks the MLS label, runs Spark SQL analytics, writes minimised Parquet and scores itself against `labels.csv`; Spark I/O encryption, authentication and network crypto enabled |
 | 6b | `src/mapreduce/`, `deploy/hadoop/` | the same detection job (validation, duplicate lines, replays) as two chained Hadoop Streaming jobs on single-node HDFS (Hadoop 3.5.0), an identical PySpark job for a fair timing comparison, and one scorer for both; shows HDFS "simple" authentication letting any local user claim another identity |
-| 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, approval refused while validation issues remain (unless an audited `--override`), HMAC hash-chained audit log (`audit --verify`) |
+| 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, approval refused while validation issues remain (unless an audited `--override`), HMAC hash-chained audit log (`audit --verify`); `bulkpay anchor` (v1.5) copies the chain head and the DP ledger into a WORM (immutable) Blob container, and `audit --verify` checks the log against every anchor |
 | 7 | `src/dp_report.py`, `bulkpay report` | differentially private statistics: payee-month contribution bounding (k = 8 lines, £10,000 clip), Laplace mechanism with OS secure randomness, suppression of noisy counts < 10, fixed cell domain, ε evaluation (0.1 / 0.5 / 1.0), differencing-attack demo, privacy-budget ledger; only the Auditor can read a release, verified against its SHA-256 |
 | 9b | `src/abe_vault.py`, `bulkpay open` / `export` | ciphertext-policy attribute-based encryption (FAME, Charm library, BN254 curve): on approval a release copy is sealed under a policy built from the batch's classification, e.g. `((CHECKER or AUDITOR) and HIGHVALUE) and E202612`; users hold personal attribute keys; epoch attribute for revocation |
 
@@ -58,6 +58,12 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   shared the work (506 / 469 tasks). Spark's shared-secret authentication, AES network encryption and
   encrypted shuffle files were on, and a driver with the wrong secret was refused by the master. The
   worker VM has its own managed identity with storage access only (no Key Vault role).
+
+* **WORM anchoring** (on the VM, `anchors` container with a 30-day time-based immutability policy): root
+  deleted an audit entry and re-signed the chain with the real key; the HMAC check still passed, but the
+  anchor detected the rebuild and refused to anchor the forged chain. Deleting the DP release from the
+  ledger was detected as well. Overwriting or deleting the anchor was refused (HTTP 409
+  `BlobImmutableDueToPolicy`), both by root with the VM identity and by the subscription Owner in the portal.
 
 * **Robustness**: on a held-out history (different seed and error rates, rules unchanged) all 7 issue
   types again scored 1.0; `src/adversarial_tests.py` plants 11 attacks the generator never makes
@@ -143,7 +149,7 @@ python -m pytest tests          # or run any tests/test_*.py file directly
 | `batchstore.py` | Week 5 MongoDB lab | HMAC fingerprint that ignores line order and batch id, unique index against replays, schema validator, readWrite-only app user, MongoDB 8.2 instead of 8.0 |
 | `spark_pipeline.py` | Week 12 Spark lab | ADLS access through the managed identity, decryption only in memory, Spark encryption settings, self-scoring; replay-ordering bug and label gap found and fixed |
 | `mapreduce/` | Week 11 Hadoop/MapReduce labs | two chained streaming jobs, fair 2-core comparison, Hadoop 3.5.0 for Java 17, no password-less SSH, WebHDFS identity-spoof test |
-| `workflow.py` | Week 9 RBAC/MLS starter code | removes its three stated limitations (OS identity, root-owned policy, hash-chained audit log); maker-checker also in the database filter; validation gate after my demo found a gap |
+| `workflow.py` | Week 9 RBAC/MLS starter code | removes its three stated limitations (OS identity, root-owned policy, hash-chained audit log); maker-checker also in the database filter; validation gate after my demo found a gap; WORM anchors so even the key holder cannot rewrite the log unnoticed |
 | `dp_report.py` | Week 9 privacy lecture; Dwork and Roth (2014) | unit of privacy, bounds k and C, suppression on the noisy count, fixed cell domain, budget ledger, differencing-attack demo |
 | `abe_vault.py` | Charm library (FAME scheme) | hybrid AES-GCM design, policies from classification, epoch revocation, workflow integration, PBC built from a pinned commit |
 | `adversarial_tests.py`, `tests/` | own design | 11 attacks the generator never makes, with predicted outcomes written before the run |
@@ -165,7 +171,7 @@ decisions, deployment on Azure and all test runs are the author's own, as declar
 
 I designed this project for CST4067 and carried out every step myself on my
 Azure subscription: creating the resources, running every command on the VM, testing each
-phase and capturing the evidence (report Appendix B, Figures B1–B63). I chose the scenario, the security
+phase and capturing the evidence (report Appendix B, Figures B1–B71). I chose the scenario, the security
 requirements, the phase plan and the trade-offs described in the report (for example,
 Spark over HDFS for the main pipeline and CP-ABE only on released files).
 
