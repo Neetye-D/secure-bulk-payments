@@ -31,6 +31,7 @@ file (`labels.csv`) so that detection quality can be measured. No real personal 
 | 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, approval refused while validation issues remain (unless an audited `--override`), HMAC hash-chained audit log (`audit --verify`); `bulkpay anchor` (v1.5) copies the chain head and the DP ledger into a WORM (immutable) Blob container, and `audit --verify` checks the log against every anchor |
 | 7 | `src/dp_report.py`, `bulkpay report` | differentially private statistics: payee-month contribution bounding (k = 8 lines, £10,000 clip), Laplace mechanism with OS secure randomness, suppression of noisy counts < 10, fixed cell domain, ε evaluation (0.1 / 0.5 / 1.0), differencing-attack demo, privacy-budget ledger; only the Auditor can read a release, verified against its SHA-256 |
 | 9b | `src/abe_vault.py`, `bulkpay open` / `export` | ciphertext-policy attribute-based encryption (FAME, Charm library, BN254 curve): on approval a release copy is sealed under a policy built from the batch's classification, e.g. `((CHECKER or AUDITOR) and HIGHVALUE) and E202612`; users hold personal attribute keys; epoch attribute for revocation |
+| 9d | `proverif/` | ProVerif (Week 8) model of the batch protocol: secrecy of payments and origin authentication proven against an attacker who controls storage and owns a maker account; two weakened variants show which binding matters |
 
 Phase 7 was built after Phase 8 so that DP reports could be released through the Auditor role.
 
@@ -64,6 +65,12 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   anchor detected the rebuild and refused to anchor the forged chain. Deleting the DP release from the
   ledger was detected as well. Overwriting or deleting the anchor was refused (HTTP 409
   `BlobImmutableDueToPolicy`), both by root with the VM identity and by the subscription Owner in the portal.
+
+* **ProVerif** (2.05, on the VM): as built, `not attacker(payload)` and "approved ⇒ submitted by that maker"
+  are both **true**; with the batch id removed from the signature (variant B) both still hold because the
+  AES-GCM associated data binds it; with neither binding (variant C) ProVerif finds the attack, re-attaching
+  Alice's signed ciphertext to another batch id. The replay query is false in every variant: ProVerif has no
+  database, so the unique-index defence is tested on the VM instead.
 
 * **Robustness**: on a held-out history (different seed and error rates, rules unchanged) all 7 issue
   types again scored 1.0; `src/adversarial_tests.py` plants 11 attacks the generator never makes
@@ -171,7 +178,7 @@ decisions, deployment on Azure and all test runs are the author's own, as declar
 
 I designed this project for CST4067 and carried out every step myself on my
 Azure subscription: creating the resources, running every command on the VM, testing each
-phase and capturing the evidence (report Appendix B, Figures B1–B71). I chose the scenario, the security
+phase and capturing the evidence (report Appendix B, Figures B1–B74). I chose the scenario, the security
 requirements, the phase plan and the trade-offs described in the report (for example,
 Spark over HDFS for the main pipeline and CP-ABE only on released files).
 
