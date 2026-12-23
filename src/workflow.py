@@ -29,7 +29,9 @@ Commands (installed as the 'bulkpay' command, see Phase 8 set-up)
   bulkpay list                            everyone, filtered by role and clearance
   bulkpay approve BATCH_ID [--override R] checker (refused if validation found issues, unless overridden)
   bulkpay reject  BATCH_ID --reason TEXT  checker
-  bulkpay audit [--verify] [--last N]     auditor / admin
+  bulkpay audit [--verify] [--last N]     auditor / admin (--verify also checks the WORM anchors)
+  bulkpay anchor                          auditor / admin: write the audit-chain head and the DP
+                                          ledger digest to the immutable 'anchors' container
   bulkpay report [--release ID]           auditor: read a differentially private report (Phase 7)
   bulkpay open BATCH_ID [--out FILE]      anyone: open the CP-ABE sealed release copy (Phase 9b);
                                           succeeds only if YOUR key's attributes satisfy its policy
@@ -39,6 +41,15 @@ Phase 9b (CP-ABE): when a batch is approved, a release copy (sort codes and acco
 is sealed with attribute-based encryption under a policy derived from its MLS classification and
 stored in processed/approved/. Reading it needs a personal ABE key, not the VM-wide AES key.
   bulkpay init                            admin (collections, indexes, genesis entry)
+
+WORM anchoring (v1.5): the HMAC chain only proves the log was not changed by someone WITHOUT the
+audit key. Anyone who can read the Key Vault data key (the VM identity, so root or the admin) could
+delete an entry and re-compute every MAC after it, and the chain would still verify. 'bulkpay anchor'
+copies the current head (seq + MAC) and a digest of the differential-privacy ledger into a blob
+container with a time-based immutability (WORM) policy. Blobs there can be created but not
+overwritten or deleted while the policy runs, and the VM identity has only data-plane rights, so
+it cannot remove the policy. 'audit --verify' then checks that the chain still contains every
+anchored head and that every anchored ledger entry is still present and unchanged.
 """
 import argparse
 import datetime as dt
@@ -56,6 +67,8 @@ POLICY_PATH = os.environ.get("BULKPAY_POLICY", os.path.join(BASE, "policy.json")
 PUBLIC_KEY_DIR = os.path.join(BASE, "keys")
 GENESIS = "0" * 64
 EXIT_DENY = 3
+VERSION = "1.5"
+ANCHOR_CONTAINER = os.environ.get("BULKPAY_ANCHORS", "anchors")
 
 
 # ------------------------------------------------------------------ identity and policy
@@ -197,6 +210,80 @@ def upload_processed(name, data):
     from azure.storage.blob import BlobServiceClient
     svc = BlobServiceClient(account_url=batchstore.STORAGE_URL, credential=ManagedIdentityCredential())
     svc.get_blob_client("processed", name).upload_blob(data, overwrite=True)
+
+
+# ------------------------------------------------------------------ WORM anchors (v1.5)
+def _blob_service():
+    import batchstore
+    from azure.identity import ManagedIdentityCredential
+    from azure.storage.blob import BlobServiceClient
+    return BlobServiceClient(account_url=batchstore.STORAGE_URL, credential=ManagedIdentityCredential())
+
+
+def upload_anchor(name, data):
+    """Create a new blob in the WORM container. overwrite=False: an anchor is never replaced
+    (and the immutability policy would refuse it anyway)."""
+    _blob_service().get_blob_client(ANCHOR_CONTAINER, name).upload_blob(data, overwrite=False)
+
+
+def list_anchors():
+    cc = _blob_service().get_container_client(ANCHOR_CONTAINER)
+    return sorted(b.name for b in cc.list_blobs(name_starts_with="anchor_"))
+
+
+def fetch_anchor(name):
+    return _blob_service().get_blob_client(ANCHOR_CONTAINER, name).download_blob().readall()
+
+
+def ledger_entries(db):
+    """The DP release ledger in a fixed order, reduced to the fields that matter for the budget
+    and for report integrity."""
+    rows = db.dp_releases.find({}, {"release_id": 1, "epsilon": 1, "sha256": 1})
+    return sorted([r["release_id"], float(r["epsilon"]), r.get("sha256", "")] for r in rows)
+
+
+def _digest(entries):
+    return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
+
+
+def make_anchor(db, subject):
+    head = db.audit_log.find_one(sort=[("seq", -1)])
+    entries = ledger_entries(db)
+    return {"anchor_version": 1, "workflow_version": VERSION,
+            "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "created_by": subject.user,
+            "audit_head": {"seq": head["seq"] if head else 0, "mac": head["mac"] if head else GENESIS},
+            "dp_ledger": {"count": len(entries), "total_epsilon": round(sum(e[1] for e in entries), 6),
+                          "sha256": _digest(entries), "entries": entries}}
+
+
+def verify_anchors(db):
+    """Compare the live chain and ledger with every anchor in the WORM container.
+    Returns (ok, anchors_checked, message); ok is None when anchoring is not reachable."""
+    try:
+        names = list_anchors()
+    except Exception as e:                                   # container missing, no network, ...
+        return None, 0, f"anchors not checked ({type(e).__name__})"
+    if not names:
+        return None, 0, "no anchors written yet"
+    live = {e[0]: e for e in ledger_entries(db)}
+    for name in names:
+        a = json.loads(fetch_anchor(name))
+        seq, mac = a["audit_head"]["seq"], a["audit_head"]["mac"]
+        if seq:
+            e = db.audit_log.find_one({"seq": seq})
+            if e is None:
+                return False, len(names), f"{name}: anchored entry seq {seq} is missing (log truncated)"
+            if e["mac"] != mac:
+                return False, len(names), (f"{name}: entry seq {seq} differs from the anchored head "
+                                           "(the chain was rebuilt after the anchor was written)")
+        for rid, eps, sha in a["dp_ledger"]["entries"]:
+            cur = live.get(rid)
+            if cur is None:
+                return False, len(names), f"{name}: DP release {rid} was deleted from the ledger"
+            if cur != [rid, eps, sha]:
+                return False, len(names), f"{name}: DP release {rid} was altered in the ledger"
+    return True, len(names), f"{len(names)} WORM anchor(s) match (latest {names[-1]})"
 
 
 def seal_release(db, doc):
@@ -370,7 +457,10 @@ def cmd_audit(db, key, s, a):
     if a.verify:
         ok, n, msg = verify_chain(db, key)
         print(("OK: " if ok else "TAMPERING DETECTED: ") + msg)
-        audit(db, key, s, "audit_verify", "", "ALLOW", msg)
+        a_ok, _, a_msg = verify_anchors(db)
+        print({True: "OK: ", False: "TAMPERING DETECTED: ", None: "NOTE: "}[a_ok] + a_msg)
+        ok = ok and a_ok is not False
+        audit(db, key, s, "audit_verify", "", "ALLOW", msg if a_ok is None else f"{msg}; {a_msg}")
         return 0 if ok else 4
     for e in reversed(list(db.audit_log.find(sort=[("seq", -1)], limit=a.last))):
         print(f"{e['seq']:>5} {e['at']} {e['user']:<10} {e['action']:<12} {e['batch_id']:<16} "
@@ -416,6 +506,32 @@ def cmd_report(db, key, s, a):
     return 0
 
 
+def cmd_anchor(db, key, s, a):
+    """Write the current audit head and DP ledger digest to the WORM container."""
+    if not s.can("anchor"):
+        return deny(db, key, s, "anchor", "", "role has no 'anchor' permission")
+    ok, n, msg = verify_chain(db, key)
+    a_ok, _, a_msg = verify_anchors(db)          # a rebuilt chain verifies on its own, so the
+    if ok and a_ok is False:                     # earlier anchors are checked as well
+        ok, msg = False, a_msg
+    if not ok:                                   # never anchor a log that is already broken
+        print("TAMPERING DETECTED: " + msg + " - no anchor written")
+        audit(db, key, s, "anchor", "", "REJECTED", msg)
+        return 4
+    anchor = make_anchor(db, s)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    name = f"anchor_{stamp}_seq{anchor['audit_head']['seq']:06d}.json"
+    data = json.dumps(anchor, indent=1).encode()
+    upload_anchor(name, data)
+    led = anchor["dp_ledger"]
+    print(f"Anchored {ANCHOR_CONTAINER}/{name}")
+    print(f"  audit head seq {anchor['audit_head']['seq']}  mac {anchor['audit_head']['mac'][:16]}…")
+    print(f"  DP ledger {led['count']} release(s), epsilon {led['total_epsilon']}, sha256 {led['sha256'][:16]}…")
+    print(f"  anchor file sha256 {hashlib.sha256(data).hexdigest()}")
+    audit(db, key, s, "anchor", "", "ALLOW", name)
+    return 0
+
+
 def cmd_init(db, key, s, a):
     import batchstore
     if not s.can("admin"):
@@ -447,6 +563,7 @@ def main(argv=None):
     rp = sub.add_parser("report"); rp.add_argument("--release", default="")
     op = sub.add_parser("open"); op.add_argument("batch_id"); op.add_argument("--out", default="")
     ex = sub.add_parser("export"); ex.add_argument("batch_id")
+    sub.add_parser("anchor")
     a = p.parse_args(argv)
     if a.cmd == "reject" and not a.reason:
         p.error("reject needs --reason")
@@ -457,7 +574,7 @@ def main(argv=None):
     db, key = batchstore.db(), audit_key()
     handler = {"whoami": cmd_whoami, "init": cmd_init, "list": cmd_list, "submit": cmd_submit,
                "approve": cmd_decide, "reject": cmd_decide, "audit": cmd_audit,
-               "report": cmd_report, "open": cmd_open, "export": cmd_export}[a.cmd]
+               "report": cmd_report, "open": cmd_open, "export": cmd_export, "anchor": cmd_anchor}[a.cmd]
     return handler(db, key, s, a)
 
 

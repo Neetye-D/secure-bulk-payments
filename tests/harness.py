@@ -34,6 +34,19 @@ class Env:
         workflow.upload_processed = lambda name, data: self._put(f"processed/{name}", data)
         workflow.fetch_blob = lambda bp, dest: shutil.copy(f"{self.w}/blobs/{bp}", dest)
         workflow.PUBLIC_KEY_DIR = f"{self.w}/keys"
+        os.makedirs(f"{self.w}/blobs/anchors")                 # WORM container: create only
+        workflow.upload_anchor = self._put_once
+        workflow.list_anchors = lambda: sorted(os.listdir(f"{self.w}/blobs/anchors"))
+        workflow.fetch_anchor = lambda n: open(f"{self.w}/blobs/anchors/{n}", "rb").read()
+
+    def _put_once(self, name, data):
+        """Behaves like a container with a time-based immutability policy: a new blob can be
+        created, an existing one can never be replaced."""
+        path = f"{self.w}/blobs/anchors/{name}"
+        if os.path.exists(path):
+            raise PermissionError(f"409 BlobImmutableDueToPolicy: {name}")
+        with open(path, "wb") as f:
+            f.write(data)
 
     def _put(self, name, data):
         path = f"{self.w}/blobs/{name}"

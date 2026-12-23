@@ -4,8 +4,8 @@
   "roles": {
     "maker":   ["submit", "list_own"],
     "checker": ["list_all", "approve", "reject"],
-    "auditor": ["list_all", "audit_view", "dp_report_view"],
-    "admin":   ["admin", "audit_view"]
+    "auditor": ["list_all", "audit_view", "dp_report_view", "anchor"],
+    "admin":   ["admin", "audit_view", "anchor"]
   },
   "levels": {"Routine": 0, "High-value": 1},
   "clearance_groups": {"bp-clear-high": "High-value"},
