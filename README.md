@@ -1,5 +1,7 @@
 # Secure bulk-payment processing on Microsoft Azure (CST4067)
 
+[![tests](https://github.com/Neetye-D/secure-bulk-payments/actions/workflows/tests.yml/badge.svg)](https://github.com/Neetye-D/secure-bulk-payments/actions/workflows/tests.yml)
+
 A bureau receives bulk-payment files (salaries, supplier payments, expenses, refunds) from client
 organisations, checks them, gets them approved under a maker-checker rule and releases them for
 payment. This repository holds the application code for a secure, cloud-hosted version of that
@@ -145,6 +147,7 @@ python -m pytest tests          # or run any tests/test_*.py file directly
 
 `test_mapreduce.py` checks the Hadoop Streaming scripts with a `mapper | sort | reducer` pipe (no Hadoop needed);
 `test_phase6_spark.py` needs Java 17; `test_phase9b_abe.py` needs Charm and PBC. No Azure resources are used.
+GitHub Actions (`.github/workflows/tests.yml`) runs the same suite on every push, with Java 17 and PBC built at the pinned commit.
 
 ## Where each part comes from
 

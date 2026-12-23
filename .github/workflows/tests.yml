@@ -1,0 +1,44 @@
+# Runs the offline test suite on every push and pull request.
+# No Azure resources or secrets are used: MongoDB is mongomock, Blob Storage is a local folder.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-24.04            # same Ubuntu release as the Azure VM
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"     # Python of Ubuntu 24.04, as on the VM
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - uses: actions/setup-java@v6  # Spark needs Java 17
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build PBC (needed by Charm for CP-ABE)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison libgmp-dev libssl-dev autoconf automake libtool autoconf-archive
+          git clone https://github.com/blynn/pbc /tmp/pbc
+          cd /tmp/pbc
+          git checkout ec88de0779616282620e00b18608610342888269
+          ./setup && ./configure && make -j"$(nproc)" && sudo make install && sudo ldconfig
+
+      - name: Install Python packages
+        run: pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -v tests
