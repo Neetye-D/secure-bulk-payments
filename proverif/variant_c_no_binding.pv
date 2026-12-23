@@ -1,0 +1,67 @@
+(* VARIANT C - signature over the ciphertext only AND no batch id in the AAD. *)
+(* CST4067 - bulk-payment batch protocol (Phases 4, 5 and 8), as built.
+   Maker:   encrypts each payment field with AES-256-GCM under the data key k,
+            with the batch id in the associated data (AAD), then signs
+            (batch id, ciphertext) with the maker's own RSA-PSS key.
+   Storage: Azure Blob / MongoDB, modelled as the public channel c,
+            so the attacker can read, delete, replay, reorder and inject.
+   Checker: looks up the claimed maker's public key, verifies the signature,
+            decrypts with the batch id as AAD and only then approves.
+   Assumptions (report section 3.6): Key Vault and the VM are trusted, so the
+   data key k never reaches the attacker; the attacker controls a second,
+   registered maker account (mallory) and knows its signing key. *)
+
+type key.
+type sskey.
+type spkey.
+
+(* AES-GCM as authenticated encryption with associated data *)
+fun aead_enc(bitstring, key, bitstring): bitstring.
+reduc forall m: bitstring, k: key, a: bitstring;
+      aead_dec(aead_enc(m, k, a), k, a) = m.
+
+(* RSA-PSS signatures *)
+fun spk(sskey): spkey.
+fun sign(bitstring, sskey): bitstring.
+reduc forall m: bitstring, s: sskey; checksign(sign(m, s), spk(s)) = m.
+reduc forall m: bitstring, s: sskey; getmess(sign(m, s)) = m.
+
+free c: channel.
+free empty: bitstring.
+free alice, mallory: bitstring.          (* maker account names *)
+free payload: bitstring [private].       (* sort code, account and amount of a real payment *)
+table makers(bitstring, spkey).          (* root-owned key registry on the VM *)
+
+event submitted(bitstring, bitstring, bitstring).   (* maker, batch id, ciphertext *)
+event approved(bitstring, bitstring, bitstring).
+
+(* 1. Confidentiality: the attacker never learns a payment *)
+query attacker(payload).
+(* 2. Origin and integrity: an approved batch for alice was submitted by alice,
+      with exactly this id and this content *)
+query b: bitstring, x: bitstring; event(approved(alice, b, x)) ==> event(submitted(alice, b, x)).
+(* 3. Replay: one submission leads to at most one approval (expected to FAIL:
+      the model has no database, see the guide) *)
+query b: bitstring, x: bitstring; inj-event(approved(alice, b, x)) ==> inj-event(submitted(alice, b, x)).
+
+let maker(name: bitstring, sk: sskey, k: key) =
+  new bid: bitstring;
+  let ct = aead_enc(payload, k, empty) in
+  event submitted(name, bid, ct);
+  out(c, (name, bid, ct, sign(ct, sk))).
+
+let checker(k: key) =
+  in(c, (name: bitstring, bid: bitstring, ct: bitstring, sig: bitstring));
+  get makers(=name, pkM) in
+  let (=ct) = checksign(sig, pkM) in
+  let p = aead_dec(ct, k, empty) in
+  event approved(name, bid, ct).
+
+process
+  new k: key;
+  new skA: sskey;
+  new skM: sskey;
+  insert makers(alice, spk(skA));
+  insert makers(mallory, spk(skM));
+  out(c, skM);                             (* mallory is the attacker's own account *)
+  ( (!maker(alice, skA, k)) | (!checker(k)) )
