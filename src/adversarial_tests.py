@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-adversarial_tests.py - attacks the generator never injects, run through the UNCHANGED Phase 6
-Spark pipeline (CST4067).
+adversarial_tests.py - attacks the generator never injects, run through the Phase 6 Spark
+pipeline (CST4067).
 
 Why
   Phase 6 scored precision/recall 1.0, but the same person wrote the injected errors and the
@@ -15,12 +15,15 @@ Cases
   A3  exact replay 10 days later, new batch id                   -> REPLAYED_BATCH
   A4  replay with its lines shuffled                             -> REPLAYED_BATCH (order-independent)
   A5  replay submitted by a DIFFERENT maker                      -> REPLAYED_BATCH
-  A6  near-replay: one amount changed by 1p                      -> MISSED (exact fingerprint; known limit)
+  A6  near-replay: one amount changed by 1p                      -> NEAR_REPLAY (fuzzy rule, since v3;
+                                                                     the exact fingerprint alone missed it)
   A7  replay 31 days later (outside the 30-day window)           -> MISSED (by design)
   A8  High-value batch labelled Routine (MLS downgrade)          -> label mismatch
   A9  sort code written as 12-34-56                              -> BAD_SORT_CODE (strict; arguably a false positive)
   A10 currency written as 'Gbp'                                  -> BAD_CURRENCY (strict ISO 4217)
   A11 amount written as '1,234.50'                               -> NON_POSITIVE_AMOUNT (unparseable)
+  A12 near-replay with one line removed                          -> MISSED (payee set differs; known limit)
+  A13 near-replay with every amount +2%                          -> MISSED (outside the 1% tolerance)
 
 Usage (on the VM, venv active; local files only, nothing is uploaded)
   python src/adversarial_tests.py
@@ -66,10 +69,10 @@ def plant(rows, rng):
     ids = sorted(by_batch)
     seq = max(int(b.split("-")[1]) for b in ids)
     routine = [b for b in ids if by_batch[b][0]["classification"] == "Routine"]
-    picks = iter(rng.sample(routine[:150], 12))           # sources from the first half of the period
+    picks = iter(rng.sample(routine[:150], 14))           # sources from the first half of the period
     cases, new_rows = [], []
 
-    def replay(src, days, maker=None, shuffle=False, tweak=False):
+    def replay(src, days, maker=None, shuffle=False, tweak=False, drop_line=False, scale=None):
         nonlocal seq
         seq += 1
         when = dt.datetime.fromisoformat(by_batch[src][0]["submitted_at"]) + dt.timedelta(days=days)
@@ -86,14 +89,21 @@ def plant(rows, rng):
                 l.update(sort_code=s, account_number=a, amount=m, payment_ref=p, beneficiary_name=n)
         if tweak:
             lines[0]["amount"] = f"{float(lines[0]['amount']) + 0.01:.2f}"
+        if drop_line:
+            lines = lines[1:]
+        if scale:
+            for l in lines:
+                l["amount"] = f"{float(l['amount']) * scale:.2f}"
         new_rows.extend(lines)
         return bid
 
     cases.append(("A3", "exact replay 10 days later", replay(next(picks), 10), None, "REPLAYED_BATCH"))
     cases.append(("A4", "replay with lines shuffled", replay(next(picks), 12, shuffle=True), None, "REPLAYED_BATCH"))
     cases.append(("A5", "replay by a different maker", replay(next(picks), 8, maker="maker24"), None, "REPLAYED_BATCH"))
-    cases.append(("A6", "near-replay, one amount +1p", replay(next(picks), 9, tweak=True), None, "MISSED"))
+    cases.append(("A6", "near-replay, one amount +1p", replay(next(picks), 9, tweak=True), None, "NEAR_REPLAY"))
     cases.append(("A7", "replay after 31 days", replay(next(picks), 31), None, "MISSED"))
+    cases.append(("A12", "near-replay, one line removed", replay(next(picks), 11, drop_line=True), None, "MISSED"))
+    cases.append(("A13", "near-replay, every amount +2%", replay(next(picks), 13, scale=1.02), None, "MISSED"))
 
     b = next(picks); line = by_batch[b][0]                 # A8: MLS downgrade
     line["amount"] = "25000.00"
@@ -161,9 +171,11 @@ def main():
     results = []
     for cid, desc, bid, line, expected in sorted(cases, key=lambda c: int(c[0][1:])):
         b = batches.get(bid, {})
-        if expected in ("REPLAYED_BATCH", "MISSED"):
-            observed = "REPLAYED_BATCH" if b.get("is_replay") else "MISSED"
-            detail = f"replay_of={b.get('replay_of')}, gap={b.get('gap_days')} d"
+        if expected in ("REPLAYED_BATCH", "NEAR_REPLAY", "MISSED"):
+            observed = ("REPLAYED_BATCH" if b.get("is_replay") else
+                        "NEAR_REPLAY" if b.get("is_near_replay") else "MISSED")
+            detail = (f"replay_of={b.get('replay_of')}, near_replay_of={b.get('near_replay_of')}, "
+                      f"gap={b.get('gap_days')} d")
         elif expected == "LABEL_MISMATCH":
             observed = "LABEL_MISMATCH" if b.get("label_ok") is False else "label ok"
             detail = f"label={b.get('classification')}, computed={b.get('computed_class')}"
@@ -175,13 +187,14 @@ def main():
                         "observed": observed, "as_expected": observed == expected, "detail": detail})
     spark.stop()
 
-    print(f"\n=== Adversarial tests: {len(rows):,} lines, {len(batches)} batches, unchanged Phase 6 rules ===")
+    print(f"\n=== Adversarial tests: {len(rows):,} lines, {len(batches)} batches, Phase 6 rules ===")
     print(f"{'case':<5} {'attack':<36} {'expected':<20} {'observed':<20} ok")
     for r in results:
         print(f"{r['case']:<5} {r['attack']:<36} {r['expected']:<20} {r['observed']:<20} "
               f"{'yes' if r['as_expected'] else 'NO'}   ({r['detail']})")
     ok = sum(r["as_expected"] for r in results)
-    print(f"{ok}/{len(results)} behaved as predicted (including the 2 predicted misses); "
+    misses = sum(r["expected"] == "MISSED" for r in results)
+    print(f"{ok}/{len(results)} behaved as predicted (including the {misses} predicted misses); "
           f"{time.perf_counter() - t0:.1f} s")
     out = os.path.join(a.logs, f"adversarial_{dt.datetime.now():%Y%m%d_%H%M%S}.json")
     with open(out, "w") as f:

@@ -1,5 +1,6 @@
-"""Adversarial cases through the unchanged Phase 6 rules: every case must behave as predicted,
-including the two predicted misses (near-replay, replay outside the window). Needs PySpark + Java 17."""
+"""Adversarial cases through the Phase 6 rules: every case must behave as predicted, including the
+near-replay caught by the fuzzy rule and the three predicted misses (replay outside the window,
+near-replay with a line removed, near-replay outside the 1% tolerance). Needs PySpark + Java 17."""
 import os, sys
 from harness import Env
 

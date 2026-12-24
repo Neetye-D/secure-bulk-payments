@@ -12,6 +12,9 @@ What it does (one run over the whole history, e.g. 2,000,976 lines / 20,000 batc
   4. DETECT  duplicate lines inside a batch and REPLAYED batches across the history:
              a replay has the same HMAC fingerprint (same formula as batchstore.py) as an
              earlier batch submitted within --replay-window-days.
+             NEAR-REPLAYS (fuzzy): a later batch that pays the same payees with the same
+             references as an earlier one, inside the window, with a different exact fingerprint
+             but a total within --near-tolerance-pct (default 1%), e.g. one amount changed by 1p.
   5. CHECK   the MLS label: the 'classification' of each batch is recomputed from its
              amounts; a mismatch would reveal a downgraded (mislabelled) batch.
   6. QUERY   Spark SQL analytics (per maker, per month and payment type).
@@ -54,7 +57,7 @@ HADOOP_AZURE = "org.apache.hadoop:hadoop-azure:3.3.4"     # matches PySpark 3.5'
 HIGH_VALUE_LINE, HIGH_VALUE_BATCH = 20_000.00, 500_000.00    # same rule as the generator
 
 ISSUES = ["BAD_SORT_CODE", "BAD_ACCOUNT", "NON_POSITIVE_AMOUNT", "BAD_CURRENCY",
-          "FORMAT_NOISE", "DUPLICATE_LINE", "REPLAYED_BATCH", "TAMPERED_CIPHERTEXT"]
+          "FORMAT_NOISE", "DUPLICATE_LINE", "REPLAYED_BATCH", "NEAR_REPLAY", "TAMPERED_CIPHERTEXT"]
 
 
 # ------------------------------------------------------------------ managed identity details
@@ -136,7 +139,7 @@ def make_hmac_udf(key):
 
 
 # ------------------------------------------------------------------ the pipeline
-def process(spark, input_path, key, window_days):
+def process(spark, input_path, key, window_days, near_tol_pct=1.0):
     raw = (spark.read.option("header", True).option("inferSchema", False)
            .csv(input_path.rstrip("/") + "/payments_part_*.csv"))
 
@@ -174,13 +177,19 @@ def process(spark, input_path, key, window_days):
 
     # 4b. batch fingerprint (same canonical form as batchstore.fingerprint) and replay check
     canon = F.concat_ws("|", "sort_code", "account_number", F.trim("amount_str"), "payment_ref_clean")
+    # structure = the same lines WITHOUT amounts: who is paid and with which reference
+    structure = F.concat_ws("|", "sort_code", "account_number", "payment_ref_clean")
     batches = (df.groupBy("batch_id", "submitted_by", "payment_type", "classification")
                .agg(F.min("submitted_at").alias("submitted_at"),
                     F.count("*").alias("lines"),
                     F.round(F.sum("amount"), 2).alias("total_amount"),
                     F.max("amount").alias("max_line"),
-                    F.collect_list(canon).alias("canon")))
-    batches = batches.withColumn("fingerprint", make_hmac_udf(key)("canon")).drop("canon")
+                    F.collect_list(canon).alias("canon"),
+                    F.collect_list(structure).alias("structure")))
+    hmac_udf = make_hmac_udf(key)
+    batches = (batches.withColumn("fingerprint", hmac_udf("canon"))
+               .withColumn("structure_fp", hmac_udf("structure"))
+               .drop("canon", "structure"))
     # Arrival order = the bureau's sequence number at the end of the batch id. Submission
     # timestamps are NOT reliable for ordering (run 1: 2 of 36 replays were attributed to the
     # wrong batch because a replay carried an earlier time of day than its original).
@@ -194,13 +203,34 @@ def process(spark, input_path, key, window_days):
                .withColumn("is_replay", (F.col("batch_id") != F.col("first_batch")) &
                            (F.col("gap_days") <= window_days))
                .withColumn("replay_of", F.when(F.col("is_replay"), F.col("first_batch")))
+               .drop("first_at"))
+    # 4c. fuzzy near-replay: same payees and references (structure fingerprint) as an EARLIER
+    #     batch, inside the window, not an exact copy, but a total within near_tol_pct percent.
+    #     Blocking on the structure fingerprint keeps this a cheap window over small groups
+    #     instead of comparing every pair of the 20,000 batches.
+    st_w = Window.partitionBy("structure_fp").orderBy("arrival_seq")
+    batches = (batches.withColumn("st_first", F.first("batch_id").over(st_w))
+               .withColumn("st_first_fp", F.first("fingerprint").over(st_w))
+               .withColumn("st_first_at", F.first("submitted_at").over(st_w))
+               .withColumn("st_first_total", F.first("total_amount").over(st_w))
+               .withColumn("st_gap", F.abs(F.unix_timestamp("submitted_at") -
+                                           F.unix_timestamp("st_first_at")) / 86400.0)
+               .withColumn("is_near_replay",
+                           F.lit(near_tol_pct > 0) &
+                           (F.col("batch_id") != F.col("st_first")) & ~F.col("is_replay") &
+                           (F.col("fingerprint") != F.col("st_first_fp")) &
+                           (F.col("st_gap") <= window_days) &
+                           (F.abs(F.col("total_amount") - F.col("st_first_total")) <=
+                            F.abs(F.col("st_first_total")) * near_tol_pct / 100.0))
+               .withColumn("near_replay_of", F.when(F.col("is_near_replay"), F.col("st_first")))
                # 5. MLS label check: recompute Routine / High-value from the amounts
                .withColumn("computed_class",
                            F.when((F.col("total_amount") >= HIGH_VALUE_BATCH) |
                                   (F.col("max_line") >= HIGH_VALUE_LINE), "High-value")
                            .otherwise("Routine"))
                .withColumn("label_ok", F.col("computed_class") == F.col("classification"))
-               .drop("first_batch", "first_at", "arrival_seq"))
+               .drop("first_batch", "arrival_seq", "st_first", "st_first_fp", "st_first_at",
+                     "st_first_total", "st_gap", "structure_fp"))
     batches = batches.persist(StorageLevel.MEMORY_AND_DISK)
 
     # line-level issue list (minimised: ids and issue type only)
@@ -211,19 +241,21 @@ def process(spark, input_path, key, window_days):
                  .select("batch_id", "line_no", F.lit("TAMPERED_CIPHERTEXT").alias("issue")))
     parts.append(df.join(batches.where("is_replay").select("batch_id"), "batch_id")
                  .select("batch_id", "line_no", F.lit("REPLAYED_BATCH").alias("issue")))
+    parts.append(df.join(batches.where("is_near_replay").select("batch_id"), "batch_id")
+                 .select("batch_id", "line_no", F.lit("NEAR_REPLAY").alias("issue")))
     issues = parts[0]
     for p in parts[1:]:
         issues = issues.unionByName(p)
     issues = issues.persist(StorageLevel.MEMORY_AND_DISK)
 
     # per-batch issue counts joined onto the batch summary
-    per_batch = issues.where("issue NOT IN ('FORMAT_NOISE','REPLAYED_BATCH')") \
+    per_batch = issues.where("issue NOT IN ('FORMAT_NOISE','REPLAYED_BATCH','NEAR_REPLAY')") \
                       .groupBy("batch_id").agg(F.countDistinct("line_no").alias("issue_lines"))
     summary = (batches.join(per_batch, "batch_id", "left").fillna({"issue_lines": 0})
                .select("batch_id", "submitted_by", "submitted_at", "payment_type", "classification",
                        "computed_class", "label_ok", "lines", "total_amount", "issue_lines",
                        "is_replay", "replay_of", F.round("gap_days", 2).alias("gap_days"),
-                       "fingerprint"))
+                       "is_near_replay", "near_replay_of", "fingerprint"))
     return df, summary, issues
 
 
@@ -236,6 +268,7 @@ def analytics(spark, summary):
                    ROUND(SUM(total_amount), 2) AS value_gbp,
                    SUM(CASE WHEN classification = 'High-value' THEN 1 ELSE 0 END) AS high_value_batches,
                    SUM(CASE WHEN is_replay THEN 1 ELSE 0 END) AS replays_submitted,
+                   SUM(CASE WHEN is_near_replay THEN 1 ELSE 0 END) AS near_replays_submitted,
                    ROUND(100.0 * SUM(issue_lines) / SUM(lines), 3) AS issue_rate_pct
             FROM batch_summary GROUP BY submitted_by ORDER BY replays_submitted DESC, value_gbp DESC""",
         "per_month_type": """
@@ -292,6 +325,8 @@ def main():
     p.add_argument("--output", default=DEFAULT_OUT, help="where minimised results are written")
     p.add_argument("--labels", default="data/history/labels.csv", help="ground truth (local only)")
     p.add_argument("--replay-window-days", type=float, default=30)
+    p.add_argument("--near-tolerance-pct", type=float, default=1.0,
+                   help="near-replay: max difference of batch totals, in percent (0 turns it off)")
     p.add_argument("--logs", default="logs")
     p.add_argument("--pause", action="store_true", help="wait for Enter before stopping (Spark UI)")
     p.add_argument("--master", default=None,
@@ -310,7 +345,7 @@ def main():
     t["startup_s"] = time.perf_counter() - t0
 
     t1 = time.perf_counter()
-    df, summary, issues = process(spark, a.input, key, a.replay_window_days)
+    df, summary, issues = process(spark, a.input, key, a.replay_window_days, a.near_tolerance_pct)
     n_lines = df.count()                               # forces read + decrypt + validation
     t["read_decrypt_validate_s"] = time.perf_counter() - t1
 
@@ -323,6 +358,7 @@ def main():
     t["detect_query_write_s"] = time.perf_counter() - t2
 
     s = summary.agg(F.count("*").alias("batches"), F.sum(F.col("is_replay").cast("int")).alias("replays"),
+                    F.sum(F.col("is_near_replay").cast("int")).alias("near_replays"),
                     F.sum((~F.col("label_ok")).cast("int")).alias("label_mismatches"),
                     F.sum("issue_lines").alias("issue_lines")).first().asDict()
     tampered = issues.where("issue = 'TAMPERED_CIPHERTEXT'").count()
@@ -333,7 +369,7 @@ def main():
     t["total_s"] = time.perf_counter() - t0
 
     print(f"\n=== Phase 6 run: {n_lines:,} lines, {s['batches']:,} batches ===")
-    print(f"replayed batches: {s['replays']}  | lines with errors: {s['issue_lines']}  | "
+    print(f"replayed batches: {s['replays']}  | near-replays: {s['near_replays']}  | lines with errors: {s['issue_lines']}  | "
           f"MLS label mismatches: {s['label_mismatches']}  | tampered ciphertexts: {tampered}")
     print("\nTop makers by replays submitted (Spark SQL):")
     reports["per_maker"].show(5, truncate=False)
@@ -345,7 +381,8 @@ def main():
     report = {"run_at": dt.datetime.now().isoformat(timespec="seconds"), "input": a.input,
               "output": a.output, "lines": n_lines, **s, "tampered": tampered,
               "metrics": metric_rows, "timings_s": {k: round(v, 2) for k, v in t.items()},
-              "spark": spark.version, "replay_window_days": a.replay_window_days}
+              "spark": spark.version, "replay_window_days": a.replay_window_days,
+              "near_tolerance_pct": a.near_tolerance_pct}
     out = os.path.join(a.logs, f"spark_run_{dt.datetime.now():%Y%m%d_%H%M%S}.json")
     with open(out, "w") as f:
         json.dump(report, f, indent=2, default=str)
