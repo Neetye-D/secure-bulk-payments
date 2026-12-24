@@ -28,7 +28,7 @@ file (`labels.csv`) so that detection quality can be measured. No real personal 
 | 3 | `src/generate_payments.py` | synthetic generator (UK sort codes/accounts, 25 makers, 7 injected issue types, replays) with ground truth |
 | 4 | `src/paycrypto.py` | AES-256-GCM field encryption (sort code, account) with per-field associated data; RSA-3072-PSS signatures per maker; data key from Key Vault |
 | 5 | `src/batchstore.py` | validation, keyed HMAC-SHA256 batch fingerprint, replay blocked by a unique index, MongoDB schema validation, signed upload to Blob Storage |
-| 6 | `src/spark_pipeline.py` | Spark reads the encrypted history from ADLS with the managed identity, decrypts only in memory, validates, finds duplicate lines and replayed batches (HMAC fingerprint + arrival order), re-checks the MLS label, runs Spark SQL analytics, writes minimised Parquet and scores itself against `labels.csv`; Spark I/O encryption, authentication and network crypto enabled |
+| 6 | `src/spark_pipeline.py` | Spark reads the encrypted history from ADLS with the managed identity, decrypts only in memory, validates, finds duplicate lines and replayed batches (HMAC fingerprint + arrival order), re-checks the MLS label, flags near-replays (same payees by a keyed structure fingerprint without amounts, total within 1 % and 30 days), runs Spark SQL analytics, writes minimised Parquet and scores itself against `labels.csv`; Spark I/O encryption, authentication and network crypto enabled |
 | 6b | `src/mapreduce/`, `deploy/hadoop/` | the same detection job (validation, duplicate lines, replays) as two chained Hadoop Streaming jobs on single-node HDFS (Hadoop 3.5.0), an identical PySpark job for a fair timing comparison, and one scorer for both; shows HDFS "simple" authentication letting any local user claim another identity |
 | 8 | `src/workflow.py`, `deploy/policy.json`, `deploy/bulkpay` | `bulkpay` command: identity = Linux account, roles = Linux groups (Maker/Checker/Auditor/Admin), maker-checker enforced in code and in the MongoDB update filter, Bell-LaPadula "no read up" for High-value batches, SHA-256 + signature check before approval, approval refused while validation issues remain (unless an audited `--override`), HMAC hash-chained audit log (`audit --verify`); `bulkpay anchor` (v1.5) copies the chain head and the DP ledger into a WORM (immutable) Blob container, and `audit --verify` checks the log against every anchor |
 | 7 | `src/dp_report.py`, `bulkpay report` | differentially private statistics: payee-month contribution bounding (k = 8 lines, £10,000 clip), Laplace mechanism with OS secure randomness, suppression of noisy counts < 10, fixed cell domain, ε evaluation (0.1 / 0.5 / 1.0), differencing-attack demo, privacy-budget ledger; only the Auditor can read a release, verified against its SHA-256 |
@@ -75,9 +75,16 @@ Phase 7 was built after Phase 8 so that DP reports could be released through the
   database, so the unique-index defence is tested on the VM instead.
 
 * **Robustness**: on a held-out history (different seed and error rates, rules unchanged) all 7 issue
-  types again scored 1.0; `src/adversarial_tests.py` plants 11 attacks the generator never makes
+  types again scored 1.0; `src/adversarial_tests.py` plants 13 attacks the generator never makes
   (tampered/swapped ciphertexts, shuffled and cross-maker replays, MLS downgrade, format variants) and
-  confirms two predicted misses: a near-replay with one amount changed by 1p and a replay after 31 days.
+  all 13 behave as predicted on the VM.
+
+* **Near-replay detection** (on the VM): a replay with one amount changed by 1p, first missed by the exact
+  fingerprint, is now flagged as `NEAR_REPLAY` and linked to the batch it copied. Three misses are
+  predicted and confirmed: one line removed, every amount +2 % (outside the 1 % tolerance) and a replay
+  after 31 days. On the full history no batch was flagged as a near-replay, while precision and recall
+  stayed 1.0 for all 7 types (124.0 s). The generator makes no legitimate recurring batches, so the flag
+  is a warning for the checker, not an automatic rejection.
 
 Problems met, imperfect results and their fixes were logged as they happened; the full log is
 Appendix C of the project report, and limitations are discussed in its Section 6.2.
@@ -157,12 +164,12 @@ GitHub Actions (`.github/workflows/tests.yml`) runs the same suite on every push
 | `generate_payments.py` | own design; code drafted with Claude | scenario, 7 issue types, ground-truth file, MLS classification rule, held-out seed |
 | `paycrypto.py` | Weeks 1-3 crypto labs; `cryptography` library | per-field AES-GCM with batch/line/field as associated data, RSA-PSS per maker, key only in Key Vault |
 | `batchstore.py` | Week 5 MongoDB lab | HMAC fingerprint that ignores line order and batch id, unique index against replays, schema validator, readWrite-only app user, MongoDB 8.2 instead of 8.0 |
-| `spark_pipeline.py` | Week 12 Spark lab | ADLS access through the managed identity, decryption only in memory, Spark encryption settings, self-scoring; replay-ordering bug and label gap found and fixed |
+| `spark_pipeline.py` | Week 12 Spark lab | ADLS access through the managed identity, decryption only in memory, Spark encryption settings, self-scoring; replay-ordering bug and label gap found and fixed; near-replay rule added after an adversarial test showed the gap |
 | `mapreduce/` | Week 11 Hadoop/MapReduce labs | two chained streaming jobs, fair 2-core comparison, Hadoop 3.5.0 for Java 17, no password-less SSH, WebHDFS identity-spoof test |
 | `workflow.py` | Week 9 RBAC/MLS starter code | removes its three stated limitations (OS identity, root-owned policy, hash-chained audit log); maker-checker also in the database filter; validation gate after my demo found a gap; WORM anchors so even the key holder cannot rewrite the log unnoticed |
 | `dp_report.py` | Week 9 privacy lecture; Dwork and Roth (2014) | unit of privacy, bounds k and C, suppression on the noisy count, fixed cell domain, budget ledger, differencing-attack demo |
 | `abe_vault.py` | Charm library (FAME scheme) | hybrid AES-GCM design, policies from classification, epoch revocation, workflow integration, PBC built from a pinned commit |
-| `adversarial_tests.py`, `tests/` | own design | 11 attacks the generator never makes, with predicted outcomes written before the run |
+| `adversarial_tests.py`, `tests/` | own design | 13 attacks the generator never makes, with predicted outcomes written before the run |
 
 Claude (Anthropic) drafted most of the code under my direction; see "Authorship" below and Appendix A of the report.
 
